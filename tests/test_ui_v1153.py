@@ -82,6 +82,18 @@ class V1153UiCopyTests(unittest.TestCase):
         self.assertNotIn("1.1 秒/次", labels)
         dlg.reject()
 
+    def test_settings_search_timeout_field_roundtrip_and_clamp(self):
+        config = dict(self.win.config)
+        config["search_timeout_seconds"] = 75
+        dlg = SettingsDialog(config, self.win)
+        self.assertEqual(dlg.search_timeout_edit.text(), "75")
+        self.assertEqual(dlg.values()["search_timeout_seconds"], 75)
+        dlg.search_timeout_edit.setText("0")
+        self.assertEqual(dlg.values()["search_timeout_seconds"], 0)
+        dlg.search_timeout_edit.setText("9999")
+        self.assertEqual(dlg.values()["search_timeout_seconds"], 600)
+        dlg.reject()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

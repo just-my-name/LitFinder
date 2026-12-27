@@ -9,7 +9,27 @@
 
 ![LitFinder 检索结果界面](docs/screenshots/02_results.png)
 
-> 版本 **1.15.3** · MIT License · Windows 10/11 · Python 3.10+ · PySide6
+> 版本 **1.15.5** · MIT License · Windows 10/11 · Python 3.10+ · PySide6
+
+---
+
+## v1.15.5 设置页滚动 / 界面主题 / 设置与关于文案
+
+- **设置弹窗可滚动、最小高度降低**：设置内容放入纵向滚动区，标题与「取消 / 保存」按钮固定；窗口最小高度为 320px，初始高度自适应，并在大字体或较小屏幕上限制在屏幕可用高度内。Ctrl+滚轮放大到 140% 时也能滚动查看全部设置项。
+- **新增 6 种界面主题色**：设置页新增「主题颜色」，可选蓝（默认）、红、绿、黄、橙、紫。主按钮、链接、选中态、边框和窗口底色统一随主题变化；正文与结果卡片保持白底，颜色采用低饱和方案。保存后立即应用到主窗口以及设置、关于、被引、Zotero、修改检索式等所有窗口；主题保存在 `config.json` 中，重启后保留。
+- **精简 API Key 区域**：移除设置页顶部「可选：填写免费 API Key…」整行；删除 OpenAlex 说明中的「（通常需等待约 10–15 秒自动重试）」；删除 Semantic Scholar 的「直接粘贴…整行/整封邮件也能识别」说明和占位提示；两个 API Key 标题字号由 13px 调为 12px。
+- **隐私说明并入「关于」**：设置页的隐私说明移入「关于」，与数据来源合并为「数据来源与隐私」一节，重写为一段连续说明（九个来源、无服务器/统计/广告/遥测/第三方中转、不调用 AI/LLM、API Key 仅保存在本机）。关于正文调整为 12px、版权行 11px，并支持在大字体下滚动查看。
+- 回归：新增 `tests/test_ui_v1155.py` 10 项（主题预设与对比度、主题切换与字体缩放保持、设置滚动与最小高度、文案清理、Key 标题字号、隐私合并、关于字号与滚动）；全套 **102 tests OK**。
+
+---
+
+## v1.15.4 搜索超时 / 直连网络 / 操作流畅度
+
+- **搜索超时时间可在设置中调整**：设置页新增「搜索超时时间（秒）」，默认 **120**，可填 **0–600**（0 = 不限时）。到达时限后会停止等待，保留已返回数据源的结果，并在提示区标明未及时返回的来源；结果数会显示“部分结果（超时）”。该时限只作用于整次搜索的等待，不改变每个来源的单次请求超时。
+- **检索默认直连，不再受系统/环境代理影响**：此前当 Windows“系统代理”或启动环境带代理设置时，Python 的 requests 会自动走代理（并且会把本地 HTTP 代理端口误当成 HTTPS 代理），造成所有学术来源在 TLS 握手阶段失败。现在 LitFinder 的检索、单位补全、翻译和 Zotero 本地请求统一直接使用本机默认网络，忽略系统代理与环境代理，不读取也不指定任何本地代理端口；Clash Verge 等代理工具只服务别的软件，与 LitFinder 无关。
+- **改善改变窗口大小时的卡顿**：拖动窗口时的布局冻结等待由 100ms 调整为 180ms，避免 Qt 事件循环繁忙时在拖动过程中提前解冻、反复执行展开卡片的完整重排；拖动期间保持冻结，停手后再统一排版。
+- **改善 Ctrl+滚轮字体缩放的响应**：连续滚轮刻度合并等待由 70ms 调整为 150ms，一次手势只触发一次字体/布局更新；保留 80%–140% 范围与 Ctrl+0 重置行为。
+- 回归：新增搜索超时、直连网络与设置项相关测试，全套 **92 tests OK**。
 
 ---
 
@@ -67,7 +87,7 @@ cd LitFinder
 python -m unittest discover -s tests -v
 ```
 
-覆盖（67 个单元测试）：多词 AND/OR 解析与本地匹配、中英混用翻译、未识别词列表、中文 OR/AND 和中文标点保留、v1.8 未知词查询模板/填词（位置与运算符保留）、摘要重建、DOI 规范化、arXiv DataCite DOI 与正式 DOI 区分/合并优先级/正式链接选择、SciEngine 坏链修复/短码与 DOI 大小写校验/Crossref 解析/合并保留 `landing_url`/`preferred_article_url` 优先修复链接、OpenAlex 摘要补充池限额与交替插入/单关键词判定、pipeline 把 sort 传给来源（FakeSource）与 OpenAlex 源端 sort 参数/排序模式不触发摘要补充池（mock）、translate_terms to=en mock 成功顺序/500 失败/空输入不请求、**v1.11 DOI 补全（OpenAlex 批量作者/单位/日期/来源并集、无 DOI/arXiv DOI/已有单位不请求、OpenAlex 429→Crossref 兜底、OpenAlex 有响应不再慢查 Crossref）**、**v1.11.1 arXiv HTML 作者块补单位（不读PDF）、姓名顺序互换并集不重复**、**v1.12 Zotero arXiv URL/Extra 行/RIS UR（正式 DOI 保留、前缀 ID 正常）**、**v1.9 作者并集（全名 vs 缩写、单位并集去重、匿名→具名保留单位、作者数不一致时姓名匹配）**、**v1.9 LaTeX 轻量渲染（上下标/希腊字母/frac/sqrt/ensuremath/ifmmode/HTML 转义/高亮不破标签）**、**v1.10 config 新字段默认/便携迁移（旧 APPDATA 配置复制且保留旧文件）、缩放数值 roundtrip**、作者拆分、匿名作者恢复与合并、arXiv 查询构造、跨源去重/排序、高级条件匹配、被引 ID 解析、Zotero 映射、RIS、配置读写（含 default_expanded）、字体角色表/QSS 无 font-size、高亮 HTML 的安全转义、翻译长文分块/响应解析/mock 网络成功与失败。
+覆盖（102 个单元测试）：多词 AND/OR 解析与本地匹配、中英混用翻译、未识别词列表、中文 OR/AND 和中文标点保留、v1.8 未知词查询模板/填词（位置与运算符保留）、摘要重建、DOI 规范化、arXiv DataCite DOI 与正式 DOI 区分/合并优先级/正式链接选择、SciEngine 坏链修复/短码与 DOI 大小写校验/Crossref 解析/合并保留 `landing_url`/`preferred_article_url` 优先修复链接、OpenAlex 摘要补充池限额与交替插入/单关键词判定、pipeline 把 sort 传给来源（FakeSource）与 OpenAlex 源端 sort 参数/排序模式不触发摘要补充池（mock）、translate_terms to=en mock 成功顺序/500 失败/空输入不请求、**v1.11 DOI 补全（OpenAlex 批量作者/单位/日期/来源并集、无 DOI/arXiv DOI/已有单位不请求、OpenAlex 429→Crossref 兜底、OpenAlex 有响应不再慢查 Crossref）**、**v1.11.1 arXiv HTML 作者块补单位（不读PDF）、姓名顺序互换并集不重复**、**v1.12 Zotero arXiv URL/Extra 行/RIS UR（正式 DOI 保留、前缀 ID 正常）**、**v1.9 作者并集（全名 vs 缩写、单位并集去重、匿名→具名保留单位、作者数不一致时姓名匹配）**、**v1.9 LaTeX 轻量渲染（上下标/希腊字母/frac/sqrt/ensuremath/ifmmode/HTML 转义/高亮不破标签）**、**v1.10 config 新字段默认/便携迁移（旧 APPDATA 配置复制且保留旧文件）、缩放数值 roundtrip**、作者拆分、匿名作者恢复与合并、arXiv 查询构造、跨源去重/排序、高级条件匹配、被引 ID 解析、Zotero 映射、RIS、配置读写（含 default_expanded）、字体角色表/QSS 无 font-size、高亮 HTML 的安全转义、翻译长文分块/响应解析/mock 网络成功与失败。
 
 已做的真实网络验证：五源检索、混用/AND/OR 查询（含中文「或」）、年份/高级筛选、跨源去重/排序、三源被引自动聚合、OpenAlex 全量分页（296/296）、OpenCitations+Crossref 元数据补齐、三源全量合并实测（OpenAlex 296 + Semantic Scholar 236 + OpenCitations 231 → 去重 312 条，0 重复键，日期降序）、GUI 离屏/真实 Windows 渲染、浮动窗口拖动、Zotero 真实目录选择与空 session 目标切换（未写入测试条目）。
 
@@ -87,7 +107,7 @@ python -m unittest discover -s tests -v
 - 翻译需要联网，且使用的是微软 Edge 消费端免费端点（无需 Key）；微软以后若更改/封锁端点，会提示失败，不影响检索等其他功能。机器译文尤其专业术语不保证准确（如 gray-molasses 的直译），仅供参考。
 - v1.8 未知中文词的自动微软翻译只是“尝试”：失败/限流时回退旧的未识别词对话框（省去未知片段、人工补英文）；结果永远先弹窗确认，取消则不发送该查询。只有**从未在词典中出现过的中文短词**才会发送到微软（不发送完整查询或 Key）。
 - 翻译只翻标题+摘要，不翻正文/整篇 PDF；同次检索内缓存，重启后清空。
-- 拖动改变窗口大小时，卡片区会等到停手约 100ms 后一次性重排；这是用“稍后刷新一次”换拖动流畅，不是卡死。
+- 拖动改变窗口大小时，卡片区会等到停手约 180ms 后一次性重排；这是用“稍后刷新一次”换拖动流畅，不是卡死。
 - Times New Roman 只在 Windows 已安装该字体时使用；若缺失会回退到 Liberation Serif/Georgia 等衬线字体，中文仍用原字体。
 - **链接修复的适用范围**：目前只对 Crossref 提供 `short-container-title`（全大写期刊代码）+ `resource.primary.URL` 为 SciEngine 通用 `/doi/` 路径的情况做修复（如 BCAS_CH）；其他出版社的坏链/撤稿/网站改版无法保证自动修复，仍走 doi.org。修好的链接也会失效，若打不开请复制 DOI 或题名再搜。
 - **摘要补充池的适用范围**：只在单词查询（如 `gravimeter`；无空格/引号/布尔/高级条件）时对 OpenAlex 生效，每源最多补 `limit/4` 条摘要-only；多词查询仍用原有各源检索+本地 AND 核验。OpenAlex 没有可检索的作者 keywords 字段；只出现在作者 keyword 里的词当前不保证能被搜到。各源仍只取每源上限内 top 结果，不是全库穷尽。

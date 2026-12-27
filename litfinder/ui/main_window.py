@@ -32,7 +32,7 @@ from ..core.advanced import AdvancedQuery
 from ..core.glossary import fill_query_template
 from ..core.pipeline import LiteraturePipeline, SearchOptions, SearchOutcome
 from ..core.sources import DEFAULT_ORDER
-from ..theme import logo_pixmap, repolish
+from ..theme import active_theme, apply_theme, logo_pixmap, repolish, resolve_theme_key
 from ..workers import (
     QueryTranslationJob,
     SearchJob,
@@ -54,10 +54,18 @@ SORT_MODES = ["relevance", "latest", "cited"]
 LIMIT_CHOICES = [20, 50, 100]
 DEFAULT_LIMIT_INDEX = 1  # 50 per source
 
+# Keep the card layout frozen between native resize events; 100 ms was short
+# enough that a busy event loop could thaw mid-drag and repeat the heavy reflow.
+RESIZE_SETTLE_MS = 180
+
 class MainWindow(QMainWindow):
     def __init__(self, config: dict | None = None, parent=None):
         super().__init__(parent)
         self.config = dict(config) if config is not None else app_config.load_config()
+        self.config["theme_color"] = resolve_theme_key(self.config.get("theme_color"))
+        app = QApplication.instance()
+        if app is not None:
+            apply_theme(app, self.config["theme_color"])
         self.pipeline = LiteraturePipeline(self.config)
         self.setWindowTitle("LitFinder · 文献检索")
 
@@ -107,7 +115,7 @@ class MainWindow(QMainWindow):
         self._toast_timer.timeout.connect(self._clear_toast)
         self._resize_settle_timer = QTimer(self)
         self._resize_settle_timer.setSingleShot(True)
-        self._resize_settle_timer.setInterval(100)
+        self._resize_settle_timer.setInterval(RESIZE_SETTLE_MS)
         self._resize_settle_timer.timeout.connect(self._finish_resize_freeze)
 
         self._build_ui()
@@ -1017,7 +1025,7 @@ class MainWindow(QMainWindow):
 
         20 expanded cards (large word-wrapped abstracts) make each native
         resize cost ~100–150 ms.  Disabling the main layout makes live resizing
-        responsive; after 100 ms without resize events the layout is enabled
+        responsive; after RESIZE_SETTLE_MS without resize events the layout is enabled
         and reflows once.  The top visible card/offset is captured only when a
         resize series starts and restored after the single reflow, so the user
         keeps looking at the same result.
@@ -1258,7 +1266,8 @@ class MainWindow(QMainWindow):
                 parts.append(f'<span style="color:#B45309">{html.escape(name)}：{txt}</span>')
             elif state == "status":
                 txt = html.escape(st.get("text", "检索中…"))
-                parts.append(f'<span style="color:#2F5BE3">{html.escape(name)}：{txt}</span>')
+                accent = active_theme().accent_dark
+                parts.append(f'<span style="color:{accent}">{html.escape(name)}：{txt}</span>')
             else:
                 parts.append(f'<span style="color:#7B8799">{html.escape(name)} 检索中…</span>')
         self.searching_detail.setText("<br>".join(parts))
@@ -1553,6 +1562,8 @@ class MainWindow(QMainWindow):
         self.import_all_btn.setEnabled(bool(self._papers))
         self.expand_all_btn.setEnabled(bool(self._papers))
         extra = " · 高级条件" if outcome.options.advanced.is_active() else ""
+        if getattr(outcome, "timed_out", False):
+            extra += " · 部分结果（超时）"
         self.result_count.setText(
             f"共 {len(self._papers)} 篇 · {outcome.elapsed:.1f} 秒{extra}"
         )
@@ -1566,9 +1577,9 @@ class MainWindow(QMainWindow):
             body = msg[len(name):].lstrip(" ：:") if msg.startswith(name) else msg
             line = f"<b>{html.escape(name)}</b>：{html.escape(body)}"
             if sid == "openalex":
-                line += '　<a href="https://openalex.org/settings/api" style="color:#2449C4;">获取免费 Key ↗</a>'
+                line += '　<a href="https://openalex.org/settings/api">获取免费 Key ↗</a>'
             elif sid == "semantic_scholar":
-                line += '　<a href="https://www.semanticscholar.org/product/api" style="color:#2449C4;">获取免费 Key ↗</a>'
+                line += '　<a href="https://www.semanticscholar.org/product/api">获取免费 Key ↗</a>'
             chunks.append(line)
         if chunks:
             self._show_notice_html("<br>".join(chunks), "warn")
@@ -1834,14 +1845,20 @@ class MainWindow(QMainWindow):
         ]
         if new_config == self.config:
             return
+        previous_theme = resolve_theme_key(self.config.get("theme_color"))
+        new_config["theme_color"] = resolve_theme_key(new_config.get("theme_color"))
         if self._job is not None:
             self._cancel_search()
         self.config = new_config
         try:
             app_config.save_config(new_config)
         except Exception as exc:
-            QMessageBox.warning(self, "保存设置失败", f"无法写入配置文件：{exc}")
+                QMessageBox.warning(self, "保存设置失败", f"无法写入配置文件：{exc}")
         self.pipeline = LiteraturePipeline(self.config)
+        if QApplication.instance() is not None:
+            apply_theme(QApplication.instance(), self.config["theme_color"])
+        if previous_theme != self.config["theme_color"]:
+            self._refresh_search_page()
         if new_config.get("semantic_scholar_api_key"):
             self._source_buttons["semantic_scholar"].setChecked(True)
         # apply the new "default expanded" immediately to visible cards

@@ -11,7 +11,7 @@
 ```
 litfinder/
 ├── app.py                  QApplication 入口（字体、主题、图标）
-├── theme.py                颜色 / QSS / 程序绘制的 logo
+├── theme.py                多主题颜色 / 主题化 QSS / 调色板 / 程序绘制的 logo
 ├── config.py               本地可选 API key / 上次搜索词配置；v1.10 便携 config 在程序目录 config.json（旧 APPDATA 自动迁移）
 ├── workers.py              后台线程任务（搜索、Zotero 探测/导入、被引聚合 CitationJob、翻译 TranslationJob、未知词 QueryTranslationJob）
 ├── core/                   ← 纯 Python，不依赖 Qt，可被 CLI / 脚本 / Agent 直接调用
@@ -39,10 +39,26 @@ litfinder/
 └── ui/
     ├── main_window.py      主窗口：dock（顺序/拖动/自探测 10s）、结果/展开/全部展开收起、Ctrl+F 查找条、Zotero 目标选择
     ├── widgets.py          PaperCard（v1.3 单位点击/词内高亮；v1.4 可选中文本 + 行内翻译框）、ElidedLabel / ElidedClickableLabel、highlight_text_html
-    ├── dialogs.py          设置（两个 Key + 默认展开）、关于（DSH 诙谐声明）、QueryEditDialog、ZoteroTargetDialog（当前目录/其他目录）
+    ├── dialogs.py          设置（Key/超时/主题色，可滚动）、关于（合并的数据来源与隐私，可滚动）、QueryEditDialog、ZoteroTargetDialog（当前目录/其他目录）
     ├── citations_dialog.py 被引自动聚合列表 + 自己的 Ctrl+F 查找条 / 词内高亮 / 自动加载命中
     └── font_zoom.py        应用级 Ctrl+滚轮全窗口字体缩放 FontZoomController（字体角色 QFont，80%–140%）+ 滚轮合并 + 对话框 hfw 自动长高
 ```
+
+## v1.15.5 设置页滚动 / 界面主题 / 设置与关于文案
+
+- **主题系统**：`config.DEFAULTS["theme_color"]="blue"`；`theme.THEMES` 提供蓝（默认）/红/绿/黄/橙/紫六套 `ThemeColors`（各自 accent/hover/pressed/dark/muted/contrast/soft、色相与饱和度系数）。`style_sheet(theme_key)` 以默认蓝色 QSS 为底：非蓝主题把蓝系背景、边框、弱化文字按色相迁移到目标色，主按钮/链接/选中态等显式映射为各主题 accent；`badgeReview`/`badgeProceedings` 等分类徽标保留原色，成功/警告/错误等语义色不变。正文与阅读面保持白底：`paperCard`、`citeCard`、`translationBox` 统一白色（`resultsPanel`、`detailBox`、`dialogCard` 原本即白）。黄色主题主按钮用深色字（`accent_contrast=#2B2100`），忙碌态按钮固定白字，`selection-color` 随主题。`QPalette` 同步 Window/Text/Highlight/HighlightedText/Link/LinkVisited，因此富文本链接会跟随主题。`apply_theme(app, key)` 同时写应用属性、调色板与 QSS，并调用 `FontZoomController.refresh_fonts()`：重新设 QSS 会把角色字体重置为基础字号，必须在之后恢复当前缩放（否则切换主题会悄悄把 120% 变回 100%）。
+- **主题选择器**：设置页“主题颜色”卡片提供 6 个 `QPushButton#themeChip` 色块按钮（可选中、组内互斥、彩色圆点图标），`themeKey` 动态属性用于静态 checked 配色，保证当前主题为蓝时点击红色也能立刻显示红色选中样式。`SettingsDialog.values()` 返回 `theme_color`；`MainWindow._open_settings` 保存配置后应用主题，并刷新搜索中状态文字的颜色。`MainWindow.__init__` 在构建界面前应用已保存主题；`app.create_app` 仍以蓝色起步。保存后主窗口及已打开/之后打开的设置、关于、被引、Zotero 目录、修改检索式等窗口统一更新；About 的强调段改为 `QLabel#aboutAccent`（QSS 颜色）而不再写死内联蓝色，因此已打开的 About 也能跟随。
+- **设置页滚动**：`SettingsDialog` 与 `AboutDialog` 继承内部 `_ScrollableDialog`：上方标题、底部按钮固定，中间为 `QScrollArea#dialogScroll` + `QWidget#dialogScrollContent`（透明背景、横向滚动关闭）。最小高度设置 320/300px；最大高度 = 屏幕可用高度 × 90%（上限 760/680px）；首次显示按内容 `heightForWidth` 自适应，超过上限即出现纵向滚动条。字体缩放到 140% 或用户把窗口压到最小时，固定标题/按钮仍可用，内容全部可通过滚动到达。
+- **设置与关于文案**：设置页移除顶部“可选：填写免费 API Key…”整行、移除独立的“隐私”提示块；OpenAlex 提示删去“（通常需等待约 10–15 秒自动重试）”；Semantic Scholar 删去直接粘贴/整封邮件识别说明及占位提示，改为“留空则使用匿名接口（限流较严）”。两个 Key 标题、超时与主题标题统一为 `QLabel#cardLabel`（12px、600），`dialogLabel` 仍为 13px。关于页把原“隐私”说明与“数据来源”合并为“数据来源与隐私”：列出九个官方接口来源，说明无服务器/统计/广告/遥测/第三方中转、不调用 AI/LLM、API Key 仅存本机。正文 `QLabel#aboutBody` 为 12px，幕后声明 `QLabel#aboutAccent` 为 12px 加粗（颜色走主题），版权行 `QLabel#aboutFine` 为 11px；均随字体缩放。
+- **测试**：新增 `tests/test_ui_v1155.py` 10 项：六套预设/未知主题回退、每套 QSS 的角色与白底阅读面/主按钮对比度、调色板对比度、应用主题后保持 120% 字体、保存主题同步主窗口/已打开 About/新对话框、设置滚动与最小高度/140% 时可到达底部、文案清理与 Key 标题字号、主题选择器往返与图标、隐私迁移与关于字号、关于大字体滚动。全套 **102 tests OK**；字体角色由 76 个增至 **81 个**（新增 `cardLabel`、`aboutBody`、`aboutAccent`、`aboutFine`、`themeChip`）。
+
+## v1.15.4 搜索超时 / 直连网络 / 流畅度
+
+- **搜索超时**：`config.DEFAULTS["search_timeout_seconds"]=120`（秒；0 = 不限时，设置允许 0–600）。设置页“搜索超时时间（秒）”保存后立即写 config 并重建 pipeline。`core.pipeline.search_timeout_seconds()` 解析配置；`LiteraturePipeline.search` 以 `deadline = started + timeout` 限整次等待：到点后设置内部 stop_event、停止等待未完成来源（线程仍 daemon 会自行退出），用已完成来源的结果照常 merge/sort；`SearchOutcome.timed_out=True`，未返回的来源写入“超时”warning，跳过 enrichment。`MainWindow._on_search_finished` 在结果计数追加“部分结果（超时）”；用户取消仍返回 `cancelled=True`。
+- **检索直连默认**：`core.net.force_direct_connections()` 将 `requests.utils.getproxies` 替换为返回空映射，并在 `core/__init__` 导入时执行；因此所有 requests 会话（九源、被引/补全、翻译、Zotero 本地连接）都忽略 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` 以及 Windows 系统代理，直接走本机默认网络。此前经系统代理时，Python 会把无协议本地 HTTP 代理端口误当 HTTPS 代理，导致所有源 TLS 握手失败；改为直连后不依赖、不读取、不硬编码任何代理端口（本机其他工具的代理设置只供其自身使用）。
+- **resize 流畅度**：`main_window.RESIZE_SETTLE_MS` 100→**180ms**；此前事件循环繁忙时 100ms 去抖会在拖动中提前解冻并反复触发展开卡片的完整重排（实测 20 张展开、font1.2 下出现 426/1726/1149ms 同步停顿、680ms 事件）；180ms 下连续 20 步 resize 无中途解冻，首步约 177ms、其余 15–30ms，停手后一次重排。
+- **缩放去抖**：`font_zoom.WHEEL_SETTLE_MS` 70→**150ms**，将连续滚轮刻度合并为一次字体/布局更新（无卡片时 4 个刻度从 4 次 set_scale 合并为 1 次；20 张展开卡片时，间隔 80ms 的 4 个刻度实测合并为 1 次 set_scale，整轮约 1.17 秒，展开卡片的一次排版成本仍在）。
+- **测试**：新增 `tests/test_v1154.py`（直连网络/无硬编码代理端口 3 项、pipeline 超时/取消/默认配置 5 项）与 `test_ui_v1153.py` 的搜索超时字段读写 1 项；累计 **92 tests OK**。
 
 ## v1.15.3 去个性化示例 / 欢迎页精简 / 发布卫生
 
@@ -190,8 +206,8 @@ litfinder/
 
 - **Times New Roman + 中文回退**：`app.create_app` 的 `_pick_font_families()` 返回 `["Times New Roman", "Microsoft YaHei UI", "Segoe UI", "Arial"]`（按本机可用性），`QFont.setFamilies(...)` 设给 app 字体；`QTextLayout.glyphRuns` 实测中文 glyph→Microsoft YaHei UI、拉丁/数字→Times New Roman。中文仍为原来的微软雅黑；缺失 TNR 时回退 Liberation Serif/Georgia。
 - **快速字体缩放（取代 v1.3 的 app.setStyleSheet(scale)）**：`theme.font_roles()` 从原 QSS 解析 `objectName → base px`（每个 font-size 行都有 `#Name`，新增翻译样式共 76 个角色）；`style_sheet_without_font_sizes()` 用正则去掉全部 `font-size` 后作为 `app.setStyleSheet`（启动时只设一次，之后缩放永不再重设）。`FontZoomController` 保存 `_roles` 与 app 基础字体：`_apply_widget_role(w)` 拷贝 `w.font()` 并 `setPixelSize(round(base*scale))`；`set_scale` 只做 `app.setFont(base*scale)`（约 0.2ms）+ `for w in app.allWidgets(): _apply_widget_role(w)`（约 370 个匹配）+ `QTimer` 对话框 hfw fit，不调用 `setStyleSheet`。实测 `set_scale` 2.2s → 26–63ms。
-- **新控件的字号**：`FontZoomController` 是 app 级 eventFilter，在 `QEvent.Polish` 时给新 widget 套当前比例的角色字号（新搜索结果卡片、翻译框、新打开的对话框都会自动生效）；`app.setFont` 负责无角色控件的基础字体。字体角色/字号仍支持 80%–140%、步长 10%；`Ctrl+Wheel` 通过 70ms 的 `QTimer` `_pending_scale` 合并连续滚动，`_flush_wheel` 一次 set_scale；Ctrl+=/- 即时，Ctrl+0 reset。
-- **窗口 resize 提速**：`MainWindow` 在 `__init__` 里 `installEventFilter(self)`；`eventFilter` 收到 `watched is self && QEvent.Resize && isVisible()` 时调用 `_resize_freeze_start`: `self.layout().setEnabled(False)` 并重启 100ms 单次 `_resize_settle_timer`。连续 resize 期间不重排（原生 resize 调用 6–10ms）；停手后 `_finish_resize_freeze` setEnabled(True)+invalidate()+activate() 一次重排（约 0.3–0.4s）。`closeEvent` 停 timer 并 finish。20 张展开卡时旧逻辑每下 110–160ms；代价是拖动中卡片区短暂保持旧宽度。
+- **新控件的字号**：`FontZoomController` 是 app 级 eventFilter，在 `QEvent.Polish` 时给新 widget 套当前比例的角色字号（新搜索结果卡片、翻译框、新打开的对话框都会自动生效）；`app.setFont` 负责无角色控件的基础字体。字体角色/字号仍支持 80%–140%、步长 10%；`Ctrl+Wheel` 通过 150ms 的 `QTimer` `_pending_scale` 合并连续滚动，`_flush_wheel` 一次 set_scale；Ctrl+=/- 即时，Ctrl+0 reset。
+- **窗口 resize 提速**：`MainWindow` 在 `__init__` 里 `installEventFilter(self)`；`eventFilter` 收到 `watched is self && QEvent.Resize && isVisible()` 时调用 `_resize_freeze_start`: `self.layout().setEnabled(False)` 并重启 180ms 单次 `_resize_settle_timer`。连续 resize 期间不重排（原生 resize 调用 6–10ms）；停手后 `_finish_resize_freeze` setEnabled(True)+invalidate()+activate() 一次重排（约 0.3–0.4s）。`closeEvent` 停 timer 并 finish。20 张展开卡时旧逻辑每下 110–160ms；代价是拖动中卡片区短暂保持旧宽度。
 - **文字可选中 / 第一单位点击判定**：`PaperCard` 的 title_label、date_label、venue_label（ElidedLabel）、first_unit_label（ElidedClickableLabel）都设 `TextSelectableByMouse`；abstract/authors/DOI/sources 本来就可选中；翻译标题/摘要同样可选中。`ClickableLabel` 重写：mousePressEvent 记录局部位置→mouseReleaseEvent 先调用 QLabel 的默认处理（让选择生效）；仅当 `not hasSelectedText()` 且释放位移 ≤ `QApplication.startDragDistance()` 才 emit clicked()。故在收起的单位上拖动选字不会误展开，纯单击仍 toggle_unit；Ctrl+C 已验证能从选中文本复制到剪贴板。
 - **翻译链**：`core/translation.py::translate_paper(paper)` 使用微软 Edge 免 Key 消费端点 `POST https://edge.microsoft.com/translate/translatetext?from=&to=zh-Hans&isEnterpriseClient=false`，headers Content-Type: application/json + 桌面 Chrome UA，body=`json.dumps(["标题", "摘要块1", ...], ensure_ascii=False)`。`_split_chunks` 按1800字符+空白切分；`_extract_texts` 取每项 `translations[0].text`；429 等1.5s重试一次；返回 `{ok,title,abstract,provider,message}`，绝不抛网络异常。隐私：点击卡片翻译只发送该条公开标题/摘要；v1.8 点击搜索遇未知中文短词时额外只发送这些短词（to=en），见 v1.8 节；无 key、无历史信息。
 - **翻译 UI/线程**：`workers.TranslationJob(paper)` 后台 daemon 线程 `translate_paper` → `done` signal。MainWindow `__init__` 有 `_translation_jobs: {job: (card, paper)}` 与 `_translation_cache: {id(paper): payload}`；`_append_cards` 连接 `card.translation_requested`；`_translate_card`: `_translating` 忽略；已有 `card._translation` → `toggle_translation()`；有 cache → `set_expanded(True)+apply_translation_result(cached)`；否则 `set_expanded(True)` → `card.begin_translation()`（按钮“翻译中…”禁用，译文框显示“正在联网翻译…”）→ job，`job.done` lambda → `_on_translation_done`（pop 映射，成功才写 cache，再 card.apply_translation_result；捕获 RuntimeError 防排序重建后卡已删）。`_reset_for_new_search` 清 jobs+cache。PaperCard.detail 在 abstract 后插入 QFrame#translationBox（note + translatedTitle + translatedAbstract，均可选中），按钮 `translateBtn` 紧靠 zoteroBtn 后；`set_expanded(False)` 隐藏翻译框并把按钮还原“翻译”（缓存仍在）；translate 成功/失败都会显示框；成功时按钮“收起翻译”；再次点击卡片按钮走 `toggle_translation` 隐藏/显示不再联网。

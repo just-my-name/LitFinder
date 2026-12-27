@@ -12,6 +12,32 @@ USER_AGENT = f"LitFinder/{__version__} (open-source desktop literature search)"
 API_TIMEOUT = (6, 30)  # (connect, read)
 
 
+def force_direct_connections() -> None:
+    """Make litfinder's HTTP requests use the machine's normal direct route.
+
+    A developer shell (or another host application) may inject HTTP_PROXY /
+    HTTPS_PROXY / ALL_PROXY pointing at its own local proxy port, and Windows
+    may have a system proxy configured.  Those settings are for other tools;
+    the academic APIs LitFinder calls are public and should be requested
+    directly by default, without relying on or hard-coding any proxy port.
+
+    ``requests`` resolves environment + registry proxies through
+    ``requests.utils.getproxies`` on every Session.  Returning an empty mapping
+    there makes all requests (sources, citations, enrichment, translation,
+    Zotero local connector) bypass proxy auto-detection, independently of the
+    environment the executable happened to be launched from.
+    """
+    try:
+        import requests.utils as _requests_utils
+
+        _requests_utils.getproxies = lambda: {}
+    except Exception:
+        pass
+
+
+force_direct_connections()
+
+
 def new_session() -> requests.Session:
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT, "Accept": "application/json, */*;q=0.8"})

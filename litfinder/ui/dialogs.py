@@ -1,11 +1,15 @@
 """Settings and About dialogs."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QIntValidator, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
     QCheckBox,
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -13,12 +17,21 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QRadioButton,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
+    QWidget,
 )
 
 from .. import __version__
 from .. import config as app_config
 from ..core.s2 import normalize_s2_api_key
+from ..theme import (
+    DEFAULT_THEME_KEY,
+    THEME_ORDER,
+    THEMES,
+    resolve_theme_key,
+)
 
 
 def _link_label(html: str) -> QLabel:
@@ -30,14 +43,111 @@ def _link_label(html: str) -> QLabel:
     return lab
 
 
-class SettingsDialog(QDialog):
+def _theme_swatch_icon(key: str, size: int = 16) -> QIcon:
+    """Small coloured dot for a theme-picker button (2x for crisp HiDPI)."""
+    theme = THEMES[key]
+    dpr = 2.0
+    pixmap = QPixmap(int(size * dpr), int(size * dpr))
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.scale(dpr, dpr)
+        pen = QPen(QColor(theme.accent_dark))
+        pen.setWidthF(1.1)
+        painter.setPen(pen)
+        painter.setBrush(QColor(theme.accent))
+        inset = 2.0
+        painter.drawEllipse(QRectF(inset, inset, size - 2 * inset, size - 2 * inset))
+    finally:
+        painter.end()
+    pixmap.setDevicePixelRatio(dpr)
+    return QIcon(pixmap)
+
+
+class _ScrollableDialog(QDialog):
+    """Dialog with a white-content scroll body, capped to the screen height.
+
+    The title and bottom buttons stay fixed while the middle content scrolls,
+    so a large Ctrl+wheel font scale can never push fields out of reach.  The
+    minimum height is deliberately low; the initial height fits the content
+    when possible and otherwise stops at the screen-based cap.
+    """
+
+    _min_height = 320
+    _max_height = 760
+
+    def _setup_scroll_dialog(self) -> None:
+        self._first_scroll_fit = True
+        self.setMinimumHeight(self._min_height)
+        self._apply_height_limit()
+
+    @staticmethod
+    def _available_screen_height() -> int:
+        app = QApplication.instance()
+        screen = app.primaryScreen() if app is not None else None
+        if screen is None:
+            return 720
+        try:
+            return max(480, int(screen.availableGeometry().height()))
+        except Exception:
+            return 720
+
+    def _apply_height_limit(self) -> None:
+        cap = int(self._available_screen_height() * 0.90)
+        cap = max(self._min_height, min(self._max_height, cap))
+        self.setMaximumHeight(cap)
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().showEvent(event)
+        self._apply_height_limit()
+        self._fit_scroll_to_content()
+        if self._first_scroll_fit:
+            self._first_scroll_fit = False
+            QTimer.singleShot(0, self._fit_scroll_to_content)
+
+    def _fit_scroll_to_content(self) -> None:
+        scroll = getattr(self, "scroll", None)
+        content = getattr(self, "scroll_content", None)
+        if scroll is None or content is None or not self.isVisible():
+            return
+        try:
+            self.layout().activate()
+            viewport = scroll.viewport()
+            content_height = content.sizeHint().height()
+            try:
+                hfw = content.heightForWidth(viewport.width())
+                if hfw > 0:
+                    # Wrapped labels report a smaller, width-aware height here;
+                    # prefer it so the dialog is not opened taller than needed.
+                    content_height = hfw
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
+            chrome = self.height() - viewport.height()
+            needed = chrome + content_height + 2 * scroll.frameWidth()
+            target = max(self.minimumHeight(), min(self.maximumHeight(), needed))
+            if abs(target - self.height()) > 2:
+                self.resize(self.width(), target)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+
+
+class SettingsDialog(_ScrollableDialog):
+    _min_height = 320
+    _max_height = 760
+
     def __init__(self, config: dict, parent=None):
         super().__init__(parent)
         self.setWindowTitle("设置")
         self.setModal(True)
         self.setFixedWidth(650)
         self._initial = dict(config or {})
+        self._theme_group = QButtonGroup(self)
+        self._theme_group.setExclusive(True)
+        self._theme_buttons: dict[str, QPushButton] = {}
         self._build()
+        self._setup_scroll_dialog()
+        self.resize(650, 560)
 
     def _build(self) -> None:
         v = QVBoxLayout(self)
@@ -47,10 +157,18 @@ class SettingsDialog(QDialog):
         title = QLabel("设置")
         title.setObjectName("dialogTitle")
         v.addWidget(title)
-        sub = QLabel("可选：填写免费 API Key，可让 OpenAlex / Semantic Scholar 的检索更稳定。")
-        sub.setObjectName("dialogSub")
-        sub.setWordWrap(True)
-        v.addWidget(sub)
+
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("dialogScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setMinimumHeight(160)
+        self.scroll_content = QWidget()
+        self.scroll_content.setObjectName("dialogScrollContent")
+        body = QVBoxLayout(self.scroll_content)
+        body.setContentsMargins(0, 0, 10, 2)
+        body.setSpacing(10)
 
         card = QFrame()
         card.setObjectName("dialogCard")
@@ -59,7 +177,7 @@ class SettingsDialog(QDialog):
         c.setSpacing(6)
 
         lab = QLabel("OpenAlex API Key（可选）")
-        lab.setObjectName("dialogLabel")
+        lab.setObjectName("cardLabel")
         c.addWidget(lab)
 
         self.openalex_edit = QLineEdit()
@@ -72,14 +190,12 @@ class SettingsDialog(QDialog):
         row.addWidget(self.openalex_edit, 1)
         row.addWidget(
             _link_label(
-                '<a href="https://openalex.org/settings/api" '
-                'style="color:#2F5BE3;text-decoration:none;">免费申请 ↗</a>'
+                '<a href="https://openalex.org/settings/api">免费申请 ↗</a>'
             )
         )
         c.addLayout(row)
         hint = QLabel(
-            "OpenAlex 匿名检索经常被限流（通常需等待约 10–15 秒自动重试）；"
-            "注册免费 Key 后基本即时返回。"
+            "OpenAlex 匿名检索经常被限流；注册免费 Key 后基本即时返回。"
         )
         hint.setObjectName("dialogHint")
         hint.setWordWrap(True)
@@ -90,27 +206,26 @@ class SettingsDialog(QDialog):
         c.addWidget(spacer)
 
         lab2 = QLabel("Semantic Scholar API Key（S2，免费）")
-        lab2.setObjectName("dialogLabel")
+        lab2.setObjectName("cardLabel")
         c.addWidget(lab2)
 
         self.s2_edit = QLineEdit()
         self.s2_edit.setObjectName("dialogInput")
         self.s2_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.s2_edit.setPlaceholderText("直接粘贴邮件里 S2 API Key 后面的那串 Key（整行/整封邮件也能识别）")
+        self.s2_edit.setPlaceholderText("留空则使用匿名接口（限流较严）")
         self.s2_edit.setText(str(self._initial.get("semantic_scholar_api_key", "")))
         row2 = QHBoxLayout()
         row2.setSpacing(10)
         row2.addWidget(self.s2_edit, 1)
         row2.addWidget(
             _link_label(
-                '<a href="https://www.semanticscholar.org/product/api" '
-                'style="color:#2F5BE3;text-decoration:none;">免费申请 ↗</a>'
+                '<a href="https://www.semanticscholar.org/product/api">免费申请 ↗</a>'
             )
         )
         c.addLayout(row2)
         hint2 = QLabel(
-            "直接粘贴邮件中 S2 API Key: 后的那串 Key 即可，整行或整封邮件也能识别；"
-            "保存后会自动勾选 Semantic Scholar 数据源。官方个人 Key 限 1 次/秒（所有端点共用），"
+            "保存后会自动勾选 Semantic Scholar 数据源。"
+            "官方个人 Key 限 1 次/秒（所有端点共用），"
             "本软件已自动按约 2.5 秒/次限速。"
         )
         hint2.setObjectName("dialogHint")
@@ -143,24 +258,92 @@ class SettingsDialog(QDialog):
         )
         c.addWidget(self.remember_last_search_check)
 
-        v.addWidget(card)
-
-        privacy = QLabel(
-            "<b>隐私</b>：检索请求从本机直接发往各学术数据库的官方接口"
-            "（OpenAlex、arXiv、Crossref、DOAJ、INSPIRE-HEP、Europe PMC、DataCite、HAL、Semantic Scholar）。"
-            "LitFinder 没有服务器，也没有统计或广告，不调用任何 AI/LLM 服务。"
-            "API Key 仅保存在本机配置文件中。"
+        spacer3 = QLabel("")
+        spacer3.setFixedHeight(6)
+        c.addWidget(spacer3)
+        timeout_label = QLabel("搜索超时时间（秒）")
+        timeout_label.setObjectName("cardLabel")
+        c.addWidget(timeout_label)
+        timeout_row = QHBoxLayout()
+        timeout_row.setSpacing(8)
+        self.search_timeout_edit = QLineEdit()
+        self.search_timeout_edit.setObjectName("dialogInput")
+        self.search_timeout_edit.setMaximumWidth(90)
+        self.search_timeout_edit.setValidator(QIntValidator(0, 600, self))
+        self.search_timeout_edit.setToolTip(
+            "单次搜索最多等待的秒数；0 表示不限时。到时间会保留已返回的结果。"
         )
-        privacy.setObjectName("privacyBox")
-        privacy.setWordWrap(True)
-        privacy.setTextFormat(Qt.TextFormat.RichText)
-        v.addWidget(privacy)
+        try:
+            timeout_value = int(float(self._initial.get(
+                "search_timeout_seconds",
+                app_config.DEFAULTS["search_timeout_seconds"],
+            )))
+        except (TypeError, ValueError):
+            timeout_value = int(app_config.DEFAULTS["search_timeout_seconds"])
+        timeout_value = max(0, min(600, timeout_value))
+        self.search_timeout_edit.setText(str(timeout_value))
+        timeout_row.addWidget(self.search_timeout_edit)
+        timeout_unit = QLabel("0 = 不限时（默认 120 秒）")
+        timeout_unit.setObjectName("dialogHint")
+        timeout_unit.setWordWrap(True)
+        timeout_row.addWidget(timeout_unit, 1)
+        c.addLayout(timeout_row)
+        timeout_hint = QLabel(
+            "到时间会停止等待并保留已返回来源的结果；少量来源可能仍显示超时提示。"
+        )
+        timeout_hint.setObjectName("dialogHint")
+        timeout_hint.setWordWrap(True)
+        c.addWidget(timeout_hint)
+
+        body.addWidget(card)
+
+        theme_card = QFrame()
+        theme_card.setObjectName("dialogCard")
+        tc = QVBoxLayout(theme_card)
+        tc.setContentsMargins(18, 14, 18, 14)
+        tc.setSpacing(8)
+        theme_title = QLabel("主题颜色")
+        theme_title.setObjectName("cardLabel")
+        tc.addWidget(theme_title)
+        theme_hint = QLabel("选择界面配色；保存后主窗口和所有子窗口同步切换，正文保持白底。")
+        theme_hint.setObjectName("dialogHint")
+        theme_hint.setWordWrap(True)
+        tc.addWidget(theme_hint)
+        theme_grid = QGridLayout()
+        theme_grid.setHorizontalSpacing(8)
+        theme_grid.setVerticalSpacing(8)
+        current_theme = resolve_theme_key(self._initial.get("theme_color"))
+        for index, key in enumerate(THEME_ORDER):
+            theme = THEMES[key]
+            text = theme.label + ("（默认）" if key == DEFAULT_THEME_KEY else "")
+            btn = QPushButton(text)
+            btn.setObjectName("themeChip")
+            btn.setCheckable(True)
+            btn.setProperty("themeKey", key)
+            btn.setIcon(_theme_swatch_icon(key))
+            btn.setIconSize(QSize(16, 16))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"使用{theme.label}主题（点击保存后生效）")
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self._theme_group.addButton(btn)
+            self._theme_buttons[key] = btn
+            theme_grid.addWidget(btn, index // 3, index % 3)
+            if key == current_theme:
+                btn.setChecked(True)
+        for column in range(3):
+            theme_grid.setColumnStretch(column, 1)
+        tc.addLayout(theme_grid)
+        body.addWidget(theme_card)
 
         path = QLabel(f"配置文件：{app_config.config_file()}")
         path.setObjectName("dialogHint")
         path.setWordWrap(True)
         path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        v.addWidget(path)
+        body.addWidget(path)
+        body.addStretch(1)
+
+        self.scroll.setWidget(self.scroll_content)
+        v.addWidget(self.scroll, 1)
 
         btns = QHBoxLayout()
         btns.addStretch(1)
@@ -175,12 +358,25 @@ class SettingsDialog(QDialog):
         btns.addWidget(save)
         v.addLayout(btns)
 
+    def selected_theme_key(self) -> str:
+        for key, btn in self._theme_buttons.items():
+            if btn.isChecked():
+                return key
+        return DEFAULT_THEME_KEY
+
     def values(self) -> dict:
+        try:
+            timeout_value = int(self.search_timeout_edit.text().strip())
+        except (TypeError, ValueError):
+            timeout_value = int(app_config.DEFAULTS["search_timeout_seconds"])
+        timeout_value = max(0, min(600, timeout_value))
         return {
             "openalex_api_key": self.openalex_edit.text().strip(),
             "semantic_scholar_api_key": normalize_s2_api_key(self.s2_edit.text()),
             "default_expanded": bool(self.default_expanded_check.isChecked()),
             "remember_last_search": bool(self.remember_last_search_check.isChecked()),
+            "search_timeout_seconds": timeout_value,
+            "theme_color": self.selected_theme_key(),
         }
 
 
@@ -389,12 +585,20 @@ class QueryEditDialog(QDialog):
         return self.query_edit.text().strip()
 
 
-class AboutDialog(QDialog):
+class AboutDialog(_ScrollableDialog):
+    _min_height = 300
+    _max_height = 680
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("关于 LitFinder")
         self.setModal(True)
         self.setFixedWidth(590)
+        self._build()
+        self._setup_scroll_dialog()
+        self.resize(590, 470)
+
+    def _build(self) -> None:
         v = QVBoxLayout(self)
         v.setContentsMargins(26, 22, 26, 20)
         v.setSpacing(10)
@@ -406,28 +610,64 @@ class AboutDialog(QDialog):
         sub.setObjectName("dialogSub")
         v.addWidget(sub)
 
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("dialogScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setMinimumHeight(140)
+        self.scroll_content = QWidget()
+        self.scroll_content.setObjectName("dialogScrollContent")
+        body_layout = QVBoxLayout(self.scroll_content)
+        body_layout.setContentsMargins(0, 0, 10, 2)
+        body_layout.setSpacing(0)
+
         body = QLabel(
             "<p>一个完全在本地运行的桌面文献检索工具。输入关键词（支持中英文混用），"
             "一次查询多个免费学术数据源（可自选），直接查看标题、发布时间、摘要、作者与单位，"
             "并能一键保存到 Zotero。</p>"
-            "<p><b>数据来源（均为官方接口直连）</b><br>"
-            "OpenAlex · arXiv · Crossref · DOAJ · INSPIRE-HEP · Europe PMC · DataCite · HAL · Semantic Scholar</p>"
-            "<p>无第三方中转 · 无遥测 · 无 AI 调用。</p>"
+            "<p><b>数据来源与隐私</b><br>"
+            "检索请求从本机直接发往以下学术数据库的官方接口：OpenAlex · arXiv · Crossref · DOAJ · "
+            "INSPIRE-HEP · Europe PMC · DataCite · HAL · Semantic Scholar。<br>"
+            "LitFinder 没有服务器，也没有统计、广告、遥测或第三方中转，不调用任何 AI/LLM 服务；"
+            "API Key 仅保存在本机配置文件中。</p>"
             "<p><b>快捷键</b>：Ctrl+F 在当前窗口内容中查找（检索结果与被引窗口通用；匹配词高亮） · "
             "Enter 下一个 · Shift+Enter 上一个 · Esc 关闭查找；Ctrl+L 聚焦关键词输入框。<br>"
             "<b>字体缩放</b>：按住 Ctrl 滚动鼠标滚轮可放大/缩小全部窗口字体（80%–140%）；"
             "Ctrl+= / Ctrl+- 也可调整，Ctrl+0 恢复 100%。</p>"
-            "<p style='color:#3559C7'><b>本软件的幕后：一位在 DeepSeek Harness（DSH）里值班的 coding agent；"
-            "模型是 deepseek-flash。它陪需求方改了又改，从“再加一个小功能”到发布准备，交出了代码、"
-            "几十个单元测试和无数次“已修复”。没有加班费，只有偶尔的 429；如果还有 bug，"
-            "那大概是它当时在装睡。</b></p>"
-            "<p style='color:#7A8698;font-size:11px'>题录与原文版权归原出版方所有。"
-            "本软件只聚合公开的学术元数据，并提供指向原文页面的链接。</p>"
         )
+        self.body = body
+        body.setObjectName("aboutBody")
         body.setTextFormat(Qt.TextFormat.RichText)
         body.setWordWrap(True)
         body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        v.addWidget(body)
+        body_layout.addWidget(body)
+
+        accent = QLabel(
+            "本软件的幕后：一位在 DeepSeek Harness（DSH）里值班的 coding agent；"
+            "模型是 deepseek-flash。它陪需求方改了又改，从“再加一个小功能”到发布准备，交出了代码、"
+            "几十个单元测试和无数次“已修复”。没有加班费，只有偶尔的 429；如果还有 bug，"
+            "那大概是它当时在装睡。"
+        )
+        accent.setObjectName("aboutAccent")
+        accent.setTextFormat(Qt.TextFormat.PlainText)
+        accent.setWordWrap(True)
+        accent.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        body_layout.addSpacing(8)
+        body_layout.addWidget(accent)
+
+        fine = QLabel(
+            "题录与原文版权归原出版方所有。本软件只聚合公开的学术元数据，并提供指向原文页面的链接。"
+        )
+        fine.setObjectName("aboutFine")
+        fine.setWordWrap(True)
+        fine.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        body_layout.addSpacing(10)
+        body_layout.addWidget(fine)
+        body_layout.addStretch(1)
+
+        self.scroll.setWidget(self.scroll_content)
+        v.addWidget(self.scroll, 1)
 
         btns = QHBoxLayout()
         btns.addStretch(1)

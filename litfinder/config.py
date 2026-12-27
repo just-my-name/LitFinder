@@ -14,8 +14,12 @@ DEFAULTS = {
     "remember_last_search": True,
     "last_search_query": "",
     "font_zoom_scale": 1.0,
+    # Accent family for the whole app: blue / red / green / yellow / orange / purple.
+    "theme_color": "blue",
     "sort_mode": "latest",
     "per_source_limit": 50,
+    # 单次搜索总等待上限（秒）；0 = 不限时。
+    "search_timeout_seconds": 120,
     # None = never saved yet -> use the source's built-in default selection.
     # A list (possibly empty) = explicit last checkbox selection.
     "selected_sources": None,

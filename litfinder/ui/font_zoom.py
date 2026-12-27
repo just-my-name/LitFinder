@@ -10,7 +10,11 @@ from ..theme import font_roles
 MIN_SCALE = 0.8
 MAX_SCALE = 1.4
 STEP = 0.1
-WHEEL_SETTLE_MS = 70
+# Coalesce a rapid Ctrl+wheel series into one font/layout pass.  At 70 ms a
+# busy event loop could fire between wheel notches, repeating the expensive
+# expanded-card reflow for every notch.  150 ms still feels immediate and
+# collapses a normal wheel/touchpad gesture into a single reflow.
+WHEEL_SETTLE_MS = 150
 
 
 class FontZoomController(QObject):
@@ -76,6 +80,11 @@ class FontZoomController(QObject):
                 self._apply_widget_role(widget)
         finally:
             self._applying = False
+
+    def refresh_fonts(self) -> None:
+        """Restore current-scale role fonts after an app-wide stylesheet swap."""
+        self._apply_all_roles()
+        QTimer.singleShot(0, self._fit_visible_dialogs)
 
     # ------------------------------------------------------------------ zoom
     def set_scale(self, scale: float, announce: bool = True) -> None:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 import threading
 import time
 from typing import Callable, Optional
@@ -40,6 +41,18 @@ class SearchOutcome:
     source_counts: dict[str, int] = field(default_factory=dict)
     elapsed: float = 0.0
     cancelled: bool = False
+    timed_out: bool = False
+
+
+def search_timeout_seconds(config: dict) -> float:
+    """Configured total search budget in seconds; 0 means no limit."""
+    try:
+        value = float((config or {}).get("search_timeout_seconds", 120))
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value) or value <= 0:
+        return 0.0
+    return value
 
 
 class LiteraturePipeline:
@@ -69,6 +82,8 @@ class LiteraturePipeline:
         cancel_event: Optional[threading.Event] = None,
     ) -> SearchOutcome:
         started = time.monotonic()
+        timeout_seconds = search_timeout_seconds(self.config)
+        deadline = started + timeout_seconds if timeout_seconds > 0 else None
         prepared = self.prepare_query(options.query)
         selected = [sid for sid in self.sources if sid in options.source_ids]
 
@@ -78,6 +93,11 @@ class LiteraturePipeline:
         results: dict[str, list[Paper]] = {}
         warnings: dict[str, str] = {}
         lock = threading.Lock()
+        # When the caller did not pass an event, still give the workers one so a
+        # search deadline can stop their remaining variants/retry sleeps.
+        stop_event = cancel_event if cancel_event is not None else threading.Event()
+        timed_out_flag = threading.Event()
+        timed_out = False
 
         def run_one(sid: str) -> None:
             src = self.sources[sid]
@@ -85,7 +105,7 @@ class LiteraturePipeline:
             errors: list[str] = []
             successes = 0
             for variant in variants:
-                if cancel_event is not None and cancel_event.is_set():
+                if stop_event.is_set():
                     return
                 try:
                     sub = src.search(
@@ -94,7 +114,7 @@ class LiteraturePipeline:
                         year_from=options.year_from,
                         year_to=options.year_to,
                         on_status=(lambda msg: on_status(sid, msg)) if on_status else None,
-                        cancel_event=cancel_event,
+                        cancel_event=stop_event,
                         advanced=options.advanced,
                         sort=options.sort,
                     )
@@ -112,9 +132,10 @@ class LiteraturePipeline:
             if successes == 0:
                 msg = "；".join(dict.fromkeys(errors)) or f"{src.name} 未返回结果"
                 with lock:
-                    results[sid] = []
-                    warnings[sid] = msg
-                if on_source_done:
+                    if not timed_out_flag.is_set():
+                        results[sid] = []
+                        warnings[sid] = msg
+                if on_source_done and not timed_out_flag.is_set():
                     on_source_done(sid, [], msg)
                 return
 
@@ -140,10 +161,11 @@ class LiteraturePipeline:
             deduped = deduped[: max(1, int(options.limit))]
             warn = "；".join(dict.fromkeys(errors)) if errors else ""
             with lock:
-                results[sid] = deduped
-                if warn:
-                    warnings[sid] = warn
-            if on_source_done:
+                if not timed_out_flag.is_set():
+                    results[sid] = deduped
+                    if warn:
+                        warnings[sid] = warn
+            if on_source_done and not timed_out_flag.is_set():
                 on_source_done(sid, deduped, warn)
 
         threads: list[threading.Thread] = []
@@ -163,9 +185,20 @@ class LiteraturePipeline:
                         elapsed=time.monotonic() - started,
                         cancelled=True,
                     )
-                t.join(0.12)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        timed_out_flag.set()
+                        stop_event.set()
+                        break
+                    t.join(min(0.12, remaining))
+                else:
+                    t.join(0.12)
+            if timed_out:
+                break
 
-        if cancel_event is not None and cancel_event.is_set():
+        if cancel_event is not None and cancel_event.is_set() and not timed_out:
             return SearchOutcome(
                 options=options,
                 prepared=prepared,
@@ -173,9 +206,23 @@ class LiteraturePipeline:
                 cancelled=True,
             )
 
+        # Snapshot completed-source results (a worker may finish right after the
+        # deadline).  Missing entries are the sources still pending at timeout.
+        with lock:
+            completed = {sid: list(results[sid]) for sid in selected if sid in results}
+            final_warnings = dict(warnings)
+        if timed_out:
+            for sid in selected:
+                if sid not in completed:
+                    final_warnings.setdefault(
+                        sid,
+                        f"{self.sources[sid].name} 搜索超时（超过 {timeout_seconds:g} 秒），"
+                        "本次未返回结果。",
+                    )
+
         ordered: dict[str, list[Paper]] = {}
         for sid in selected:
-            ordered[self.sources[sid].name] = results.get(sid, [])
+            ordered[self.sources[sid].name] = completed.get(sid, [])
         merged = merge_results(ordered)
         if options.advanced.is_active():
             # Re-check after merging: a field (e.g. abstract) may have been
@@ -186,11 +233,13 @@ class LiteraturePipeline:
         # Broad (e.g. latest-first) queries can return a DOI-bearing record from
         # only one source whose record lacks affiliations.  Fill such gaps by
         # DOI directly; bounded and best-effort (never drops/changes results).
-        try:
-            enrich_missing_affiliations(merged, self.config, cancel_event=cancel_event)
-        except Exception:
-            pass
-        if cancel_event is not None and cancel_event.is_set():
+        # If the search already timed out, skip extra network work.
+        if not timed_out:
+            try:
+                enrich_missing_affiliations(merged, self.config, cancel_event=stop_event)
+            except Exception:
+                pass
+        if cancel_event is not None and cancel_event.is_set() and not timed_out:
             return SearchOutcome(
                 options=options,
                 prepared=prepared,
@@ -198,7 +247,7 @@ class LiteraturePipeline:
                 cancelled=True,
             )
         papers = sort_papers(merged, options.sort)
-        counts = {sid: len(results.get(sid, [])) for sid in selected}
+        counts = {sid: len(completed.get(sid, [])) for sid in selected}
 
         context = {
             "options": options,
@@ -222,7 +271,8 @@ class LiteraturePipeline:
             options=options,
             prepared=prepared,
             papers=papers,
-            warnings=warnings,
+            warnings=final_warnings,
             source_counts=counts,
             elapsed=time.monotonic() - started,
+            timed_out=timed_out,
         )
