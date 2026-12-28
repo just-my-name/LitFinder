@@ -38,11 +38,17 @@ litfinder/
 │   └── zotero.py           本机 Zotero connector 保存 + 目标目录 get_collections/updateSession + RIS 生成回退
 └── ui/
     ├── main_window.py      主窗口：dock（顺序/拖动/自探测 10s）、结果/展开/全部展开收起、Ctrl+F 查找条、Zotero 目标选择
-    ├── widgets.py          PaperCard（v1.3 单位点击/词内高亮；v1.4 可选中文本 + 行内翻译框）、ElidedLabel / ElidedClickableLabel、highlight_text_html
+    ├── widgets.py          PaperCard（v1.15.6 翻译内嵌 LaTeX / 紧凑编号作者与单位；v1.3 单位点击/词内高亮；v1.4 可选中文本 + 行内翻译框）、ElidedLabel / ElidedClickableLabel、highlight_text_html
     ├── dialogs.py          设置（Key/超时/主题色，可滚动）、关于（合并的数据来源与隐私，可滚动）、QueryEditDialog、ZoteroTargetDialog（当前目录/其他目录）
     ├── citations_dialog.py 被引自动聚合列表 + 自己的 Ctrl+F 查找条 / 词内高亮 / 自动加载命中
     └── font_zoom.py        应用级 Ctrl+滚轮全窗口字体缩放 FontZoomController（字体角色 QFont，80%–140%）+ 滚轮合并 + 对话框 hfw 自动长高
 ```
+
+## v1.15.6 翻译内嵌 LaTeX / 紧凑作者与单位
+
+- **翻译富文本**：`PaperCard._set_translation_text()` 统一设置翻译标题/摘要 QLabel：仅当文本含 `mathtext.has_latex()` 命中时改为 `Qt.TextFormat.RichText` 并用 `render_math_text()` 生成安全 HTML；普通译文、加载中提示、失败信息保持 PlainText。`begin_translation()` 也会重置旧格式，避免先前的富文本状态残留到重试提示。
+- **作者与单位**：`authors_html(paper, term)` 不再每人一行/限 15 人。它一次遍历全部作者，用 `_affiliation_key()`（NFKC、casefold、去标点空白）给单位按首次出现编号并去重，作者名后输出 `<sup>1,2</sup>` 形式的角标；全部作者以 `, ` 连接成一个可自动换行的段落，其后以 `<br>` 逐行输出 `1. 单位` 列表。作者自身无单位则没有角标；全文不截断单位，查找高亮同时作用于姓名与单位。QLabel 继续使用 RichText、WordWrap、可选择文本。
+- **测试**：新增 `tests/test_ui_v1156.py` 7 项（连续作者行与编号、单位逐行和去重、20 位作者全显示、无单位提示、姓名/单位高亮、翻译标题/摘要 LaTeX 与 HTML 转义、纯文本回退/重试/失败）；全套 **109 tests OK**。
 
 ## v1.15.5 设置页滚动 / 界面主题 / 设置与关于文案
 
@@ -226,7 +232,7 @@ litfinder/
 
 - **卡片交互/布局**：`PaperCard` 的标题、年月、期刊为普通 `QLabel`（不可点、无手型）；只有 `first_unit_label` 是 `ElidedClickableLabel`，`clicked → toggle_unit()`。`_expanded`（详情：摘要/作者/数据来源/DOI）与 `_unit_expanded`（仅第一单位换行全文）独立；有效单位展开 = `_expanded or _unit_expanded`。`toggle_unit()` 在 `_expanded=True` 或无单位时不动作（此时单位已全显/无内容）；`set_expanded(False)` 同时清 `_unit_expanded`；详情展开不依赖单位点击。
 - **meta 三元素同行**：同一条 `QHBoxLayout` 放 `ElidedLabel`（期刊，`max_width=260`，匹配查找词时允许换行显示全文）、被引按钮、`ElidedClickableLabel`（单位，stretch=1）。两种 elided 标签会在 `resizeEvent` 和 `QEvent.FontChange` 时重算 `QFontMetrics.elidedText`；单位展开时 `setWordWrap(True)` 在同行内换行。第一单位不再用固定 430px，而是按实时可用宽度省略。
-- **词内高亮**：`widgets.highlight_text_html(text, term)` 先按 term 做大小写不敏感的字面匹配、对非标签文本 `html.escape`，再给每个匹配套 `<span style="background-color:#FFE066;color:#172033;">`（不破坏 HTML/实体）。`PaperCard.set_find_term(term)` 更新 title/abstract 标签为 RichText、venue/unit 的 `_term`、`authors_html(paper, term)`（命中第 16+ 作者时显示全部；单位命中时不 clip 240）；关闭查找或清空输入会恢复 PlainText。`main_window._recompute_find` 给当前所有 `_cards` set term，`_append_cards` 给新卡 set term；`_navigate_find` 会用 `(idx, field, needs_detail, needs_unit)` 展开详情的摘要/作者并展开单位。`card.set_found()`（橙色边框）保留为“当前命中”额外提示。
+- **词内高亮**：`widgets.highlight_text_html(text, term)` 先按 term 做大小写不敏感的字面匹配、对非标签文本 `html.escape`，再给每个匹配套 `<span style="background-color:#FFE066;color:#172033;">`（不破坏 HTML/实体）。`PaperCard.set_find_term(term)` 更新 title/abstract 标签为 RichText、venue/unit 的 `_term`、`authors_html(paper, term)`（自 v1.15.6 起所有作者始终显示，姓名与单位均高亮）；关闭查找或清空输入会恢复 PlainText。`main_window._recompute_find` 给当前所有 `_cards` set term，`_append_cards` 给新卡 set term；`_navigate_find` 会用 `(idx, field, needs_detail, needs_unit)` 展开详情的摘要/作者并展开单位。`card.set_found()`（橙色边框）保留为“当前命中”额外提示。
 - **被引窗口 Ctrl+F**：`CitationsDialog` 在 status 与滚动区之间加 `QFrame#findBar`（与主窗口同 objectName/QSS）和 `QShortcut Ctrl+F`（WindowShortcut，仅活动窗口）；`_rows` 列表保存 `(row, title_label, meta_label, paper)`。`_apply_row_term` 对标题/`_citation_meta` 设置高亮 HTML；`_find_fields` 匹配标题、前 3 位作者（显示的）、日期、期刊、被引数；`_navigate_find` 需要时调用 `_render_rows` 加载下一批 100 条并滚动/标记 `found`。`keyPressEvent` 在 find bar 可见时先关它（Esc 不关对话框）；Shift+Enter 由 `eventFilter` 处理。
 - **全局字体缩放（v1.3 初版实现，v1.4 已被快速字体角色方案取代，见上）**：v1.3 曾用 `theme.scaled_style_sheet(scale)` 替换所有 `font-size` 并每次 `app.setStyleSheet` —— 约 2.2 秒/次太慢，v1.4 已移除该函数。仍沿用的部分：`FontZoomController` 的应用级 Ctrl+Wheel/Ctrl+=/-/0 快捷键、80%–140%/步长10%、`_fit_dialog` 的 `layout.heightForWidth(dialog.width())` 对话框自适配。
 - **翻译保留分隔符**：`glossary.translate_query` 在 `used` 分支只移除残留汉字（`_CJK_RUN_RE.sub`），不再抹掉全角/半角标点；用 `\s*([,，、;；:：])\s* → \1␠` 规范为符号+空格，并保留 `AND/OR` 与中文 或/或者/且/并且 转换。`QueryPlan` 仍按同样的分隔符解析，所以 `冷原子、光镊` → `cold atoms、 optical tweezers` 仍是全部 AND。

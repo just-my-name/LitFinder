@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 
 from PySide6.QtCore import QEvent, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QPainter, QPen
@@ -21,7 +22,6 @@ from ..core.mathtext import has_latex, render_math_text
 from ..core.models import Paper
 from ..core.textutil import (
     arxiv_abs_url,
-    clip,
     formal_doi,
     formal_doi_link,
     is_anonymous_author,
@@ -170,55 +170,74 @@ def _button(text: str, object_name: str, tooltip: str = "") -> QPushButton:
     return b
 
 
-def _author_matches(term: str, author) -> bool:
-    low = term.casefold()
-    if low in (author.name or "").casefold():
-        return True
-    return any(low in (aff or "").casefold() for aff in (author.affiliations or []))
+def _affiliation_key(text: str) -> str:
+    """Normalise an affiliation for numbering/deduplication (case/punctuation)."""
+    s = unicodedata.normalize("NFKC", text or "").casefold()
+    s = s.replace("–", "-").replace("—", "-")
+    return re.sub(r"[^\w]+", "", s)
 
 
 def authors_html(paper: Paper, term: str = "") -> str:
-    """Authors & affiliations rich text; optional literal ``term`` highlighting."""
+    """Compact authors + numbered affiliations rich text.
+
+    All authors stay inline, comma-separated, with superscript affiliation
+    numbers.  Distinct affiliations follow on separate lines, numbered in
+    first-seen order.  An author without a known affiliation gets no
+    superscript.  Literal ``term`` matches are highlighted in both names and
+    affiliations.
+    """
     authors = [a for a in paper.authors if (a.name or "").strip()]
     if not authors:
         return '<span style="color:#8B97AB">该来源未提供作者信息。</span>'
-    rows: list[str] = []
-    shown = min(len(authors), 15)
-    if term and any(_author_matches(term, a) for a in authors[shown:]):
-        shown = len(authors)  # never hide an author/affiliation that matched the find
-    for a in authors[:shown]:
+
+    name_style = "color:#1E293B;font-weight:600"
+    sup_style = "color:#3157B7;font-weight:600"
+    aff_num_style = "color:#3157B7;font-weight:600"
+    aff_text_style = "color:#475569"
+
+    affiliations: list[str] = []
+    affiliation_numbers: dict[str, int] = {}
+    author_parts: list[str] = []
+    for a in authors:
         name = (a.name or "").strip()
-        row = (
-            '<span style="color:#1E293B;font-weight:600">'
-            + highlight_text_html(name, term)
-            + "</span>"
-        )
-        if a.affiliations:
-            full_aff = "；".join(
-                (aff or "").strip() for aff in a.affiliations if (aff or "").strip()
+        part = f'<span style="{name_style}">{highlight_text_html(name, term)}</span>'
+        numbers: list[str] = []
+        seen_for_author: set[str] = set()
+        for raw_aff in (a.affiliations or []):
+            aff = (raw_aff or "").strip()
+            key = _affiliation_key(aff)
+            if not key or key in seen_for_author:
+                continue
+            seen_for_author.add(key)
+            if key not in affiliation_numbers:
+                affiliations.append(aff)
+                affiliation_numbers[key] = len(affiliations)
+            numbers.append(str(affiliation_numbers[key]))
+        if numbers:
+            part += f'<sup style="{sup_style}">{",".join(numbers)}</sup>'
+        author_parts.append(part)
+
+    # One continuous author paragraph: ", " between names, no per-author <br>.
+    body = ", ".join(author_parts)
+    if affiliations:
+        aff_rows = []
+        for number, aff in enumerate(affiliations, 1):
+            aff_rows.append(
+                f'<span style="{aff_num_style}">{number}.</span> '
+                f'<span style="{aff_text_style}">{highlight_text_html(aff, term)}</span>'
             )
-            aff = clip(full_aff, 240)
-            if term and term.casefold() in full_aff.casefold():
-                aff = full_aff  # keep a matched affiliation visible in full
-            row += (
-                '<span style="color:#64748B">　—　'
-                + highlight_text_html(aff, term)
-                + "</span>"
-            )
-        rows.append(row)
-    if len(authors) > shown:
-        rows.append(
-            f'<span style="color:#7B8799">… 等，共 {len(authors)} 位作者</span>'
+        body += "<br>" + "<br>".join(aff_rows)
+    else:
+        body += (
+            '<br><span style="color:#94A3B8">'
+            "该来源未提供作者单位信息（预印本常见）。</span>"
         )
     if any(is_anonymous_author(a.name) for a in authors):
-        rows.append(
-            '<span style="color:#B45309">提示：部分作者在数据源中被标为 Anonymous（原样显示）。</span>'
+        body += (
+            '<br><span style="color:#B45309">'
+            "提示：部分作者在数据源中被标为 Anonymous（原样显示）。</span>"
         )
-    if not any(a.affiliations for a in authors):
-        rows.append(
-            '<span style="color:#94A3B8">该来源未提供作者单位信息（预印本常见）。</span>'
-        )
-    return "<br>".join(rows)
+    return body
 
 
 def first_affiliation(paper: Paper) -> str:
@@ -664,13 +683,27 @@ class PaperCard(QFrame):
         self.set_expanded(True)
 
     # ---- inline machine translation (button sits beside 导入 Zotero) ----
+    @staticmethod
+    def _set_translation_text(label: QLabel, text: str, placeholder: str = "") -> None:
+        """Show a translation, rendering inline TeX with the same lightweight
+        renderer used for original titles/abstracts (safe Qt rich text)."""
+        value = (text or "").strip()
+        if value and has_latex(value):
+            label.setTextFormat(Qt.TextFormat.RichText)
+            label.setText(render_math_text(value))
+        else:
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setText(value or placeholder)
+
     def begin_translation(self) -> None:
         self._translating = True
         self._translation_visible = True
         self.translation_note.setText("中文翻译 · 微软 Edge 翻译提供（机器翻译，仅供参考）")
-        self.translation_title_label.clear()
+        self._set_translation_text(self.translation_title_label, "")
         self.translation_title_label.setVisible(False)
-        self.translation_text_label.setText("正在联网翻译标题与摘要…")
+        self._set_translation_text(
+            self.translation_text_label, "", "正在联网翻译标题与摘要…"
+        )
         self.translation_box.setVisible(True)
         self.translate_btn.setText("翻译中…")
         self.translate_btn.setEnabled(False)
@@ -685,8 +718,10 @@ class PaperCard(QFrame):
                 self.set_expanded(True)
             self.translation_note.setText("翻译失败")
             self.translation_title_label.setVisible(False)
-            self.translation_text_label.setText(
-                result.get("message") or "联网翻译失败，请稍后重试。"
+            self._set_translation_text(
+                self.translation_text_label,
+                "",
+                result.get("message") or "联网翻译失败，请稍后重试。",
             )
             self.translation_box.setVisible(True)
             self.translate_btn.setText("翻译")
@@ -697,10 +732,12 @@ class PaperCard(QFrame):
             self.set_expanded(True)
         self.translation_note.setText("中文翻译 · 微软 Edge 翻译提供（机器翻译，仅供参考）")
         title = (result.get("title") or "").strip()
-        self.translation_title_label.setText(title)
+        self._set_translation_text(self.translation_title_label, title)
         self.translation_title_label.setVisible(bool(title))
         abstract = (result.get("abstract") or "").strip()
-        self.translation_text_label.setText(abstract or "（该条未提供摘要，仅翻译标题）")
+        self._set_translation_text(
+            self.translation_text_label, abstract, "（该条未提供摘要，仅翻译标题）"
+        )
         self.translation_box.setVisible(True)
         self.translate_btn.setText("收起翻译")
 
